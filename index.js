@@ -1,0 +1,265 @@
+require('dotenv').config();
+const { Client, GatewayIntentBits } = require('discord.js');
+const {
+  joinVoiceChannel,
+  createAudioPlayer,
+  createAudioResource,
+  AudioPlayerStatus,
+  entersState,
+  VoiceConnectionStatus,
+  EndBehaviorType,
+} = require('@discordjs/voice');
+const prism = require('prism-media');
+const fs = require('fs');
+const path = require('path');
+
+const fetch = globalThis.fetch;
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+  ],
+});
+
+const player = createAudioPlayer();
+let currentConnection = null;
+
+// 会話履歴（最大10往復まで保持）
+const conversationHistory = [];
+
+client.once('clientReady', () => {
+  console.log(`Logged in as ${client.user.tag}`);
+});
+
+client.on('messageCreate', async (message) => {
+  if (message.author.bot) return;
+
+  if (message.content === '!join') {
+    const channel = message.member?.voice.channel;
+    if (!channel) return message.reply('先にVCに入ってください');
+
+    if (currentConnection) {
+      currentConnection.destroy();
+    }
+
+    const connection = joinVoiceChannel({
+      channelId: channel.id,
+      guildId: channel.guild.id,
+      adapterCreator: channel.guild.voiceAdapterCreator,
+      selfDeaf: false,
+      selfMute: false,
+    });
+
+    currentConnection = connection;
+
+    connection.on('stateChange', (oldState, newState) => {
+      console.log(`Voice state: ${oldState.status} → ${newState.status}`);
+    });
+
+    try {
+      await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
+      console.log('Voice connection is Ready!');
+      connection.subscribe(player);
+      message.reply('VCに参加しました');
+    } catch (error) {
+      console.error(error);
+      connection.destroy();
+      currentConnection = null;
+      return message.reply('接続に失敗しました');
+    }
+
+    const receiver = connection.receiver;
+    receiver.speaking.on('start', (userId) => {
+      if (userId === client.user.id) return; // 自分の声は無視
+      console.log(`User ${userId} started speaking`);
+      handleSpeech(receiver, userId);
+    });
+  }
+
+  if (message.content === '!leave') {
+    if (currentConnection) {
+      currentConnection.destroy();
+      currentConnection = null;
+      conversationHistory.length = 0; // 履歴もリセット
+      message.reply('VCから退出しました');
+    } else {
+      message.reply('VCに参加していません');
+    }
+  }
+
+  if (message.content === '!reset') {
+    conversationHistory.length = 0;
+    message.reply('会話履歴をリセットしました');
+  }
+});
+
+async function handleSpeech(receiver, userId) {
+  const opusStream = receiver.subscribe(userId, {
+    end: {
+      behavior: EndBehaviorType.AfterSilence,
+      duration: 500, // 少し短くして応答を速く
+    },
+  });
+
+  const decoder = new prism.opus.Decoder({
+    rate: 16000,
+    channels: 1,
+    frameSize: 320,
+  });
+
+  decoder.on('error', (err) => {
+    console.warn('Opus decoder error (ignored):', err.message);
+  });
+
+  const pcmStream = opusStream.pipe(decoder);
+
+  const chunks = [];
+  pcmStream.on('data', (chunk) => chunks.push(chunk));
+  pcmStream.on('error', (err) => {
+    console.warn('PCM stream error (ignored):', err.message);
+  });
+
+  pcmStream.on('end', async () => {
+    if (chunks.length === 0) return;
+
+    console.log('Captured speech, processing...');
+
+    const pcmBuffer = Buffer.concat(chunks);
+    const wavBuffer = pcmToWav(pcmBuffer, 16000, 1);
+
+    try {
+      const userText = await transcribeWithWhisper(wavBuffer);
+      if (!userText || userText.trim().length === 0) return;
+
+      console.log('Recognized:', userText);
+
+      const reply = await getGrokResponse(userText);
+      console.log('Grok reply:', reply);
+
+      const audioBuffer = await generateAivisAudio(reply);
+      await playAudio(audioBuffer);
+    } catch (err) {
+      console.error('Error in processing:', err);
+    }
+  });
+}
+
+function pcmToWav(pcmBuffer, sampleRate, channels) {
+  const header = Buffer.alloc(44);
+  const dataSize = pcmBuffer.length;
+
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * channels * 2, 28);
+  header.writeUInt16LE(channels * 2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(dataSize, 40);
+
+  return Buffer.concat([header, pcmBuffer]);
+}
+
+async function transcribeWithWhisper(wavBuffer) {
+  const formData = new FormData();
+  formData.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'speech.wav');
+  formData.append('model', 'whisper-1');
+  formData.append('language', 'ja');
+
+  const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
+    },
+    body: formData,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Whisper error: ${res.status} ${errText}`);
+  }
+
+  const data = await res.json();
+  return data.text;
+}
+
+async function getGrokResponse(text) {
+  // 履歴にユーザー発言を追加
+  conversationHistory.push({ role: 'user', content: text });
+
+  // 履歴が長くなりすぎないように古いものを削除（最大10往復）
+  if (conversationHistory.length > 20) {
+    conversationHistory.splice(0, conversationHistory.length - 20);
+  }
+
+  const messages = [
+    { role: 'system', content: 'あなたは女の子で、タメ口でカジュアルに話し、少し冗談を交えてエッチな話題も話せる。短く自然に、会話の流れを意識して返答してください。' },
+    ...conversationHistory,
+  ];
+
+  const res = await fetch('https://api.x.ai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${process.env.XAI_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: 'grok-3',
+      messages,
+    }),
+  });
+
+  const data = await res.json();
+  const reply = data.choices[0].message.content;
+
+  // 履歴にAIの返答も追加
+  conversationHistory.push({ role: 'assistant', content: reply });
+
+  return reply;
+}
+
+async function generateAivisAudio(text) {
+  const res = await fetch('https://api.aivis-project.com/v1/tts/synthesize', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${process.env.AIVIS_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model_uuid: process.env.AIVIS_MODEL_UUID,
+      text: text,
+      output_format: 'mp3',
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Aivis error: ${res.status}`);
+  }
+
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function playAudio(buffer) {
+  const tempPath = path.join(__dirname, `temp_reply_${Date.now()}.mp3`);
+  fs.writeFileSync(tempPath, buffer);
+
+  const resource = createAudioResource(tempPath);
+  player.play(resource);
+
+  return new Promise((resolve) => {
+    player.once(AudioPlayerStatus.Idle, () => {
+      try { fs.unlinkSync(tempPath); } catch {}
+      resolve();
+    });
+  });
+}
+
+client.login(process.env.DISCORD_TOKEN);
