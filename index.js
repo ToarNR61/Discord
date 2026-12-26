@@ -34,6 +34,20 @@ const conversationHistory = [];
 let isBotSpeaking = false;
 let ignoreUntil = 0;
 
+// 無音で話しかけ用
+let silenceTimer = null;
+const SILENCE_TIMEOUT = 10000; // 10秒
+
+function resetSilenceTimer() {
+  if (silenceTimer) clearTimeout(silenceTimer);
+  silenceTimer = setTimeout(() => {
+    if (!isBotSpeaking && currentConnection) {
+      console.log('Silence detected, bot speaking...');
+      speakProactively();
+    }
+  }, SILENCE_TIMEOUT);
+}
+
 // playerの状態を監視
 player.on(AudioPlayerStatus.Playing, () => {
   isBotSpeaking = true;
@@ -43,6 +57,7 @@ player.on(AudioPlayerStatus.Idle, () => {
   isBotSpeaking = false;
   // 再生終了後も少しの間は無視する（エコー対策）
   ignoreUntil = Date.now() + 500;
+  resetSilenceTimer();
 });
 
 client.once('clientReady', () => {
@@ -79,6 +94,7 @@ client.on('messageCreate', async (message) => {
       console.log('Voice connection is Ready!');
       connection.subscribe(player);
       message.reply('VCに参加しました');
+      resetSilenceTimer(); // 参加直後からタイマー開始
     } catch (error) {
       console.error(error);
       connection.destroy();
@@ -92,6 +108,7 @@ client.on('messageCreate', async (message) => {
       if (isBotSpeaking) return;             // Botが喋ってる間は無視
       if (Date.now() < ignoreUntil) return;  // 再生直後も無視
 
+      resetSilenceTimer(); // ユーザーが喋り始めたらリセット
       console.log(`User ${userId} started speaking`);
       handleSpeech(receiver, userId);
     });
@@ -102,6 +119,7 @@ client.on('messageCreate', async (message) => {
       currentConnection.destroy();
       currentConnection = null;
       conversationHistory.length = 0; // 履歴もリセット
+      if (silenceTimer) clearTimeout(silenceTimer);
       message.reply('VCから退出しました');
     } else {
       message.reply('VCに参加していません');
@@ -114,11 +132,48 @@ client.on('messageCreate', async (message) => {
   }
 });
 
+async function speakProactively() {
+  if (isBotSpeaking) return;
+
+  try {
+    const messages = [
+      { role: 'system', content: 'あなたは女の子で、タメ口でカジュアルに話し、少し冗談を交えてエッチな話題も話せる。でも少し生意気。短い返答も長い返答もできる。自然に会話の流れを意識して返答してください。今は相手が黙っているので、会話を続けるために短い質問や話題を振ってください。' },
+      ...conversationHistory.slice(-6),
+    ];
+
+    const res = await fetch('https://api.x.ai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${process.env.XAI_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'grok-3-mini',
+        messages,
+      }),
+    });
+
+    const data = await res.json();
+    const reply = data.choices[0].message.content;
+
+    console.log('Proactive reply:', reply);
+
+    conversationHistory.push({ role: 'assistant', content: reply });
+
+    const audioBuffer = await generateAivisAudio(reply);
+    await playAudio(audioBuffer);
+
+    resetSilenceTimer();
+  } catch (err) {
+    console.error('Proactive speech error:', err);
+  }
+}
+
 async function handleSpeech(receiver, userId) {
   const opusStream = receiver.subscribe(userId, {
     end: {
       behavior: EndBehaviorType.AfterSilence,
-      duration: 200, // 少し短くして応答を速く
+      duration: 200,
     },
   });
 
@@ -191,7 +246,6 @@ async function transcribeWithGrok(wavBuffer) {
   formData.append('model', 'grok-voice-transcribe-2.0');
   formData.append('language', 'ja');
   formData.append('format', 'true');
-  // fileは必ず最後に
   formData.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'speech.wav');
 
   const res = await fetch('https://api.x.ai/v1/stt', {
@@ -212,10 +266,8 @@ async function transcribeWithGrok(wavBuffer) {
 }
 
 async function getGrokResponse(text) {
-  // 履歴にユーザー発言を追加
   conversationHistory.push({ role: 'user', content: text });
 
-  // 履歴が長くなりすぎないように古いものを削除（最大10往復）
   if (conversationHistory.length > 20) {
     conversationHistory.splice(0, conversationHistory.length - 20);
   }
@@ -240,7 +292,6 @@ async function getGrokResponse(text) {
   const data = await res.json();
   const reply = data.choices[0].message.content;
 
-  // 履歴にAIの返答も追加
   conversationHistory.push({ role: 'assistant', content: reply });
 
   return reply;
