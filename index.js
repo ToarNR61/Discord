@@ -30,6 +30,21 @@ let currentConnection = null;
 // 会話履歴（最大10往復まで保持）
 const conversationHistory = [];
 
+// エコー対策用
+let isBotSpeaking = false;
+let ignoreUntil = 0;
+
+// playerの状態を監視
+player.on(AudioPlayerStatus.Playing, () => {
+  isBotSpeaking = true;
+});
+
+player.on(AudioPlayerStatus.Idle, () => {
+  isBotSpeaking = false;
+  // 再生終了後も少しの間は無視する（エコー対策）
+  ignoreUntil = Date.now() + 800;
+});
+
 client.once('clientReady', () => {
   console.log(`Logged in as ${client.user.tag}`);
 });
@@ -74,6 +89,9 @@ client.on('messageCreate', async (message) => {
     const receiver = connection.receiver;
     receiver.speaking.on('start', (userId) => {
       if (userId === client.user.id) return; // 自分の声は無視
+      if (isBotSpeaking) return;             // Botが喋ってる間は無視
+      if (Date.now() < ignoreUntil) return;  // 再生直後も無視
+
       console.log(`User ${userId} started speaking`);
       handleSpeech(receiver, userId);
     });
