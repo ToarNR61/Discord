@@ -42,7 +42,7 @@ player.on(AudioPlayerStatus.Playing, () => {
 player.on(AudioPlayerStatus.Idle, () => {
   isBotSpeaking = false;
   // 再生終了後も少しの間は無視する（エコー対策）
-  ignoreUntil = Date.now() + 800;
+  ignoreUntil = Date.now() + 500;
 });
 
 client.once('clientReady', () => {
@@ -118,7 +118,7 @@ async function handleSpeech(receiver, userId) {
   const opusStream = receiver.subscribe(userId, {
     end: {
       behavior: EndBehaviorType.AfterSilence,
-      duration: 300, // 少し短くして応答を速く
+      duration: 200, // 少し短くして応答を速く
     },
   });
 
@@ -255,6 +255,7 @@ async function generateAivisAudio(text) {
       model_uuid: process.env.AIVIS_MODEL_UUID,
       text: text,
       output_format: 'mp3',
+      leading_silence_seconds: 0,
     }),
   });
 
