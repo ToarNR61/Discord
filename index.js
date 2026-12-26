@@ -149,7 +149,7 @@ async function handleSpeech(receiver, userId) {
     const wavBuffer = pcmToWav(pcmBuffer, 16000, 1);
 
     try {
-      const userText = await transcribeWithWhisper(wavBuffer);
+      const userText = await transcribeWithGrok(wavBuffer);
       if (!userText || userText.trim().length === 0) return;
 
       console.log('Recognized:', userText);
@@ -186,27 +186,29 @@ function pcmToWav(pcmBuffer, sampleRate, channels) {
   return Buffer.concat([header, pcmBuffer]);
 }
 
-async function transcribeWithWhisper(wavBuffer) {
+async function transcribeWithGrok(wavBuffer) {
   const formData = new FormData();
-  formData.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'speech.wav');
-  formData.append('model', 'whisper-1');
+  formData.append('model', 'grok-voice-transcribe-2.0');
   formData.append('language', 'ja');
+  formData.append('format', 'true');
+  // fileは必ず最後に
+  formData.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'speech.wav');
 
-  const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+  const res = await fetch('https://api.x.ai/v1/stt', {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
+      'Authorization': `Bearer ${process.env.XAI_API_KEY}`,
     },
     body: formData,
   });
 
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`Whisper error: ${res.status} ${errText}`);
+    throw new Error(`Grok STT error: ${res.status} ${errText}`);
   }
 
   const data = await res.json();
-  return data.text;
+  return data.text || '';
 }
 
 async function getGrokResponse(text) {
