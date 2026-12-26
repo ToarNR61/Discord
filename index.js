@@ -100,7 +100,7 @@ async function handleSpeech(receiver, userId) {
   const opusStream = receiver.subscribe(userId, {
     end: {
       behavior: EndBehaviorType.AfterSilence,
-      duration: 500, // 少し短くして応答を速く
+      duration: 300, // 少し短くして応答を速く
     },
   });
 
@@ -201,7 +201,7 @@ async function getGrokResponse(text) {
   }
 
   const messages = [
-    { role: 'system', content: 'あなたは女の子で、タメ口でカジュアルに話し、少し冗談を交えてエッチな話題も話せる。短く自然に、会話の流れを意識して返答してください。' },
+    { role: 'system', content: 'あなたは女の子で、タメ口でカジュアルに話し、少し冗談を交えてエッチな話題も話せる。でも少し生意気。短い返答も長い返答もできる。自然に会話の流れを意識して返答してください。' },
     ...conversationHistory,
   ];
 
@@ -212,7 +212,7 @@ async function getGrokResponse(text) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      model: 'grok-3',
+      model: 'grok-3-mini',
       messages,
     }),
   });
