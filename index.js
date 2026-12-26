@@ -106,11 +106,16 @@ client.on('messageCreate', async (message) => {
     receiver.speaking.on('start', (userId) => {
       if (userId === client.user.id) return; // 自分の声は無視
       if (isBotSpeaking) return;             // Botが喋ってる間は無視
-      if (Date.now() < ignoreUntil) return;  // 再生直後も無視
+      if (Date.now() < ignoreUntil) return;
 
-      resetSilenceTimer(); // ユーザーが喋り始めたらリセット
-      console.log(`User ${userId} started speaking`);
-      handleSpeech(receiver, userId);
+  // タイマーは消すだけ（新しいタイマーはセットしない）
+  if (silenceTimer) {
+    clearTimeout(silenceTimer);
+    silenceTimer = null;
+  }
+
+  console.log(`User ${userId} started speaking`);
+  handleSpeech(receiver, userId);
     });
   }
 
@@ -137,7 +142,7 @@ async function speakProactively() {
 
   try {
     const messages = [
-      { role: 'system', content: 'あなたは女の子で、タメ口でカジュアルに話し、少し冗談を交えてエッチな話題も話せる。でも少し生意気。短い返答も長い返答もできる。自然に会話の流れを意識して返答してください。今は相手が黙っているので、会話を続けるために短い質問や話題を振ってください。' },
+      { role: 'system', content: 'あなたは女の子で、タメ口でカジュアルに話し、少し冗談を交えてエッチな話題も話せる。でも少し生意気。短い返答も長い返答もできる。自然に会話の流れを意識して返答してください。今は相手が黙っているので、会話を続けるために質問や話題を振ってください。' },
       ...conversationHistory.slice(-6),
     ];
 
