@@ -34,6 +34,10 @@ const conversationHistory = [];
 let isBotSpeaking = false;
 let ignoreUntil = 0;
 
+// 短い連続発話の重複防止
+let lastSpeechEnd = 0;
+const MIN_INTERVAL = 1200; // このミリ秒以内にまた喋ったら無視
+
 // 無音で話しかけ用
 let silenceTimer = null;
 const SILENCE_TIMEOUT = 10000; // 10秒
@@ -108,14 +112,20 @@ client.on('messageCreate', async (message) => {
       if (isBotSpeaking) return;             // Botが喋ってる間は無視
       if (Date.now() < ignoreUntil) return;
 
-  // タイマーは消すだけ（新しいタイマーはセットしない）
-  if (silenceTimer) {
-    clearTimeout(silenceTimer);
-    silenceTimer = null;
-  }
+      // 短い間隔での連続発話は無視（重複返信防止）
+      if (Date.now() - lastSpeechEnd < MIN_INTERVAL) {
+        console.log('短い間隔の連続発話を無視');
+        return;
+      }
 
-  console.log(`User ${userId} started speaking`);
-  handleSpeech(receiver, userId);
+      // タイマーは消すだけ（新しいタイマーはセットしない）
+      if (silenceTimer) {
+        clearTimeout(silenceTimer);
+        silenceTimer = null;
+      }
+
+      console.log(`User ${userId} started speaking`);
+      handleSpeech(receiver, userId);
     });
   }
 
@@ -201,7 +211,10 @@ async function handleSpeech(receiver, userId) {
   });
 
   pcmStream.on('end', async () => {
-    if (chunks.length === 0) return;
+    if (chunks.length === 0) {
+      lastSpeechEnd = Date.now();
+      return;
+    }
 
     console.log('Captured speech, processing...');
 
@@ -210,7 +223,10 @@ async function handleSpeech(receiver, userId) {
 
     try {
       const userText = await transcribeWithGrok(wavBuffer);
-      if (!userText || userText.trim().length === 0) return;
+      if (!userText || userText.trim().length === 0) {
+        lastSpeechEnd = Date.now();
+        return;
+      }
 
       console.log('Recognized:', userText);
 
@@ -221,6 +237,9 @@ async function handleSpeech(receiver, userId) {
       await playAudio(audioBuffer);
     } catch (err) {
       console.error('Error in processing:', err);
+    } finally {
+      lastSpeechEnd = Date.now(); // 発話終了時刻を更新
+      resetSilenceTimer();
     }
   });
 }
